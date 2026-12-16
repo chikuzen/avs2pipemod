@@ -30,13 +30,13 @@
 
 static void usage()
 {
-    fprintf(stderr, "avs2pipemod  ver %s\nbuilt on %s %s\n\n",
+    fprintf(stderr, "avs2pipemod64  ver %s\nbuilt on %s %s\n\n",
             A2PM_VERSION, __DATE__, __TIME__);
     fprintf(stderr,
-"Usage: avs2pipemod [option] input.avs\n"
-"  e.g. avs2pipemod -wav=24bit input.avs > output.wav\n"
-"       avs2pipemod -y4mt=10:11 input.avs | x264 - --demuxer y4m -o tff.mkv\n"
-"       avs2pipemod -rawvideo -trim=1000,0 input.avs > output.yuv\n"
+"Usage: avs2pipemod64 [option] input.avs\n"
+"  e.g. avs2pipemod64 -wav=24bit input.avs > output.wav\n"
+"       avs2pipemod64 -y4mt=10:11 input.avs | x264 - --demuxer y4m -o tff.mkv\n"
+"       avs2pipemod64 -rawvideo -trim=1000,0 input.avs > output.yuv\n"
 "\n"
 "   -wav[=8bit|16bit|24bit|32bit|float  default unset]\n"
 "        output wav format audio(WAVEFORMATEX) to stdout.\n"
@@ -234,7 +234,7 @@ static void parse_opts(int argc, char **argv, Params& p)
                 break;
             sscanf(optarg, "%d", &p.yuv_depth);
             if (p.yuv_depth < 8 || p.yuv_depth > 16) {
-                fprintf(stderr, "avs2pipemod[error]:invalid argument \"%s\".\n\n", optarg);
+                fprintf(stderr, "avs2pipemod64[error]:invalid argument \"%s\".\n\n", optarg);
                 fprintf(stderr, "The argument needs to be an integer of 8 to 16.\n\n");
                 throw std::runtime_error(nullptr);
             }
@@ -309,11 +309,11 @@ int main(int argc, char** argv)
         }
     } catch (std::runtime_error& e) {
         if (e.what()) {
-            fprintf(stderr, "avs2pipemod[error]: %s", e.what());
+            fprintf(stderr, "avs2pipemod64[error]: %s", e.what());
         }
         exit(-1);
     } catch (AvisynthError& e) {
-        fprintf(stderr, "avs2pipemod[error]: %s", e.msg);
+        fprintf(stderr, "avs2pipemod64[error]: %s", e.msg);
         exit(-1);
     }
 

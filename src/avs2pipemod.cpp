@@ -540,7 +540,7 @@ Avs2PipeMod* Avs2PipeMod::create(const char* input, const char* dll_path)
         }
         throw e;
     } catch (AvisynthError e) {
-        fprintf(stderr, "avs2pipemod[error]: %s\n", e.msg);
+        fprintf(stderr, "avs2pipemod64[error]: %s\n", e.msg);
         AVS_linkage = nullptr;
         env->DeleteScriptEnvironment();
         FreeLibrary(dll);
