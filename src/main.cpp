@@ -183,9 +183,9 @@ static void parse_opts(int argc, char **argv, Params& p)
             p.format_type = FMT_YUV4MPEG2;
             p.frame_type = parse;
             if (optarg) {
-                sscanf(optarg, "%d:%d", &p.sar[0], &p.sar[1]);
-                validate(p.sar[0] < 0 || p.sar[1] < 0,
-                    "invalid argument \"%s\".\n\n", optarg);
+                ret = sscanf(optarg, "%d:%d", &p.sarnum, &p.sarden);
+                validate(p.sarnum < 0 || p.sarden < 0,
+                    std::format("invalid argument \"{}\".\n\n", optarg));
             }
             break;
         case 't':
