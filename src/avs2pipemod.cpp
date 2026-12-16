@@ -1,7 +1,3 @@
-// This is a personal academic project. Dear PVS-Studio, please check it.
-
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
-
 /*
 * Copyright (C) 2012-2016 Oka Motofumi <chikuzen.mo at gmail dot com>
 *
@@ -29,7 +25,10 @@
 #include <fcntl.h>
 #include <cstdio>
 #include <cinttypes>
-
+#include <format>
+#include <sstream>
+#include <vector>
+#include <algorithm>
 #include "avs2pipemod.h"
 #include "utils.h"
 #include "wave.h"
@@ -45,9 +44,8 @@ static inline int64_t get_current_time(void)
 }
 
 
-
-Avs2PipeMod::Avs2PipeMod(HMODULE d, ise_t* e, PClip c, const char* in) :
-    dll(d), env(e), clip(c), input(in), versionString("unknown")
+Avs2PipeMod::Avs2PipeMod(HMODULE d, ise_t* e, PClip c, const char* in, Params& p) :
+    dll(d), env(e), clip(c), input(in), versionString("unknown"), params(p)
 {
     vi = clip->GetVideoInfo();
 
@@ -60,8 +58,11 @@ Avs2PipeMod::Avs2PipeMod(HMODULE d, ise_t* e, PClip c, const char* in) :
     versionString = v.AsString();
 
     sampleBits = get_sample_bits(vi.pixel_type);
-
     numPlanes = get_num_planes(vi.pixel_type);
+    params.channel_mask = 0;
+    if (version > 3.72 && vi.IsChannelMaskKnown()) {
+        params.channel_mask = vi.GetChannelMask();
+    }
 }
 
 
@@ -88,16 +89,15 @@ invokeFilter(const char* filter, AVSValue args, const char** names)
 }
 
 
-void Avs2PipeMod::trim(int* args)
+void Avs2PipeMod::trim()
 {
-    if (args[0] == 0 && args[1] == 0) {
+    if (params.trimstart == 0 && params.trimend == 0) {
         return;
     }
 
-    AVSValue array[] = { clip, args[0], args[1] };
+    AVSValue array[] = { clip, params.trimstart, params.trimend };
     invokeFilter("Trim", AVSValue(array, 3));
 }
-
 
 
 void Avs2PipeMod::info(bool act_info)
@@ -123,25 +123,31 @@ void Avs2PipeMod::info(bool act_info)
     }
 
     if (vi.HasAudio() && act_info) {
+        std::string cmstr;
+        convert_channelmask_to_string(params.channel_mask, cmstr);
+        if (cmstr == "") cmstr = "None";
+
         printf("a:sample_rate    %d\n", vi.audio_samples_per_second);
         printf("a:format         %s\n",
                vi.sample_type == SAMPLE_FLOAT ? "float" : "integer");
         printf("a:bit_depth      %d\n", vi.BytesPerChannelSample() * 8);
         printf("a:channels       %d\n", vi.AudioChannels());
         printf("a:samples        %" PRIi64 "\n", vi.num_audio_samples);
-        printf("a:duration[sec]  %.3f\n",
-               1.0 * vi.num_audio_samples / vi.audio_samples_per_second);
-        printf("a:channelmask    %u\n\n", 
+        printf("a:channel_mask    %u\n\n",
             AvsVersion::AVISYNTH_INTERFACE_VERSION >= 10 ? vi.GetChannelMask() : 0U);
+        //printf("a:channel_mask   %s\n", cmstr.c_str());
+        printf("a:duration[sec]  %.3f\n\n",
+               1.0 * vi.num_audio_samples / vi.audio_samples_per_second);
+        
     }
 }
 
 
-void Avs2PipeMod::benchmark(Params& params)
+void Avs2PipeMod::benchmark()
 {
     constexpr int FRAMES_PER_OUT = 50;
     validate(!vi.HasVideo(), "clip has no video.\n");
-    trim(params.trim);
+    trim();
     info(false);
 
     int surplus = vi.num_frames % FRAMES_PER_OUT;
@@ -177,19 +183,23 @@ void Avs2PipeMod::benchmark(Params& params)
     fflush(stdout);
 
     validate(passed != vi.num_frames,
-             "only passed %d of %d frames.\n", passed, vi.num_frames);
+        std::format("only passed {} of {} frames.\n", passed, vi.num_frames));
 }
 
 
-static void write_audio_file_header(Params& pr, const VideoInfo& vi)
+static void write_audio_file_header(Params& pr, const VideoInfo& vi,
+    float version)
 {
     WaveFormatType format = vi.sample_type == SAMPLE_FLOAT ?
         WAVE_FORMAT_IEEE_FLOAT : WAVE_FORMAT_PCM;
-
-    pr.chmask = AvsVersion::AVISYNTH_INTERFACE_VERSION >= 10 ? vi.GetChannelMask() : 0;
-
-    wave_args_t args = {format, vi.nchannels, vi.audio_samples_per_second,
-        vi.BytesPerChannelSample(), vi.num_audio_samples, pr.chmask};
+    wave_args_t args = {
+        format,
+        vi.nchannels,
+        vi.audio_samples_per_second,
+        vi.BytesPerChannelSample(),
+        vi.num_audio_samples,
+        pr.channel_mask,
+    };
 
     if (pr.format_type == FMT_WAVEFORMATEXTENSIBLE) {
         auto header = WaveRiffExtHeader(args);
@@ -203,17 +213,17 @@ static void write_audio_file_header(Params& pr, const VideoInfo& vi)
 }
 
 
-void Avs2PipeMod::outAudio(Params& params)
+void Avs2PipeMod::outAudio()
 {
     validate(!vi.HasAudio(), "clip has no audio.\n");
-    trim(params.trim);
+    trim();
 
     validate(_setmode(_fileno(stdout), _O_BINARY) == -1,
              "cannot switch stdout to binary mode.\n");
 
     if (params.bit) {
-        auto filter = (std::string("ConvertAudioTo") + params.bit).c_str();
-        invokeFilter(filter, clip);
+        auto filter = std::string("ConvertAudioTo") + params.bit;
+        invokeFilter(filter.c_str(), clip);
     }
 
     size_t step = 0;
@@ -232,7 +242,10 @@ void Avs2PipeMod::outAudio(Params& params)
     int64_t elapsed = get_current_time();
 
     if (params.format_type != FMT_RAWAUDIO) {
-        write_audio_file_header(params, vi);
+        if (version > 3.72 && vi.IsChannelMaskKnown()) {
+            params.channel_mask = vi.GetChannelMask();
+        }
+        write_audio_file_header(params, vi, version);
     }
 
     clip->GetAudio(data, 0, target % count, env);
@@ -256,12 +269,12 @@ void Avs2PipeMod::outAudio(Params& params)
     a2pm_log(LOG_INFO, "total elapsed time is %.3f sec.\n",
              elapsed / 1000000.0);
 
-    validate(wrote != target, "only wrote %I64u of %I64u samples.\n",
-             wrote, target);
+    validate(wrote != target,
+        std::format("only wrote {} of {} samples.\n", wrote, target));
 }
 
 
-void Avs2PipeMod::prepareY4MOut(Params& params)
+void Avs2PipeMod::prepareY4MOut()
 {
     if (vi.IsFieldBased()) {
         a2pm_log(LOG_WARNING,
@@ -294,13 +307,32 @@ void Avs2PipeMod::prepareY4MOut(Params& params)
     if (sampleBits == 32 || (vi.IsY() && (sampleBits >= 10 && sampleBits < 16))) {
         invokeFilter("ConvertTo16bit", clip);
     }
+}
 
 
+static void set_frame_props(Params& p, PVideoFrame& vf, ise_t* env)
+{
+    auto map = env->getFramePropsRO(vf);
+    auto set_prop = [env, map](int& var, const char* key) {
+        if (env->propGetType(map, key) == 'i') {
+            var = env->propGetInt(map, key, 0, nullptr);
+        }
+    };
+
+    if (p.sarnum == 0) {
+        set_prop(p.sarnum, "_SARNum");
+        set_prop(p.sarden, "_SARDen");
+    }
+    set_prop(p.colorrange, "_ColorRange");
+    set_prop(p.colorprim, "_Primaries");
+    set_prop(p.transfer, "_Transfer");
+    set_prop(p.colormatrix, "_Matrix");
+    set_prop(p.chromaloc, "_ChromaLocation");
 }
 
 
 template <bool Y4MOUT>
-int Avs2PipeMod::writeFrames(Params& params)
+int Avs2PipeMod::writeFrames()
 {
     const int planes[] = {
         0,
@@ -309,21 +341,35 @@ int Avs2PipeMod::writeFrames(Params& params)
         PLANAR_A
     };
 
-    const size_t buffsize = vi.BytesFromPixels(vi.width * vi.height);
+    const size_t buffsize = vi.BitsPerPixel() * vi.width * vi.height / 8;
     auto b = Buffer(buffsize, 64);
     uint8_t* buff = reinterpret_cast<uint8_t*>(b.data());
 
-    if (Y4MOUT) {
-        fprintf(stdout, "YUV4MPEG2 W%d H%d F%u:%u I%c A%d:%d C%s\n",
-                vi.width, vi.height, vi.fps_numerator, vi.fps_denominator,
-                params.frame_type, params.sar[0], params.sar[1],
-                get_string_y4mheader(vi.pixel_type));
+    auto frame = clip->GetFrame(0, env);
+    int wrote = 0;
+
+    if constexpr (Y4MOUT) {
+        if (version >= 3.70) {
+            set_frame_props(params, frame, env);
+        }
+        const char* range = "";
+        if (params.colorrange == 0) {
+            range = " XCOLORRANGE=FULL";
+        } else if (params.colorrange == 1) {
+            range = " XCOLORRANGE=LIMITED";
+        }
+        const char* color = get_string_y4mheader(vi.pixel_type, params.chromaloc);
+        auto header = std::format(
+            "YUV4MPEG2 W{} H{} F{}:{} I{} A{}:{} C{}{}"
+            " XCOLORPRIMARIES={} XTRANSFER={} XCOLORMATRIX={}",
+            vi.width, vi.height, vi.fps_numerator, vi.fps_denominator,
+            params.frame_type, params.sarnum, params.sarden, color, range,
+            params.colorprim, params.transfer, params.colormatrix);
+        puts(header.c_str());
     }
 
-    int wrote = 0;
-    while (wrote < vi.num_frames) {
-        auto frame = clip->GetFrame(wrote, env);
-        if (Y4MOUT) {
+    while (true) {
+        if constexpr (Y4MOUT) {
             puts("FRAME");
         }
         for (int p = 0; p < numPlanes; ++p) {
@@ -345,7 +391,8 @@ int Avs2PipeMod::writeFrames(Params& params)
                 goto finish;
             }
         }
-        ++wrote;
+        if (++wrote >= vi.num_frames) break;
+        frame = clip->GetFrame(wrote, env);
     }
 
 finish:
@@ -354,10 +401,10 @@ finish:
 }
 
 
-void Avs2PipeMod::outVideo(Params& params)
+void Avs2PipeMod::outVideo()
 {
     validate(!vi.HasVideo(), "clip has no video.\n");
-    trim(params.trim);
+    trim();
 
     validate(_setmode(_fileno(stdout), _O_BINARY) == -1,
         "cannot switch stdout to binary mode.\n");
@@ -367,30 +414,27 @@ void Avs2PipeMod::outVideo(Params& params)
     }
 
     bool y4mout = params.format_type == FMT_YUV4MPEG2;
-    char msg[256];
+    std::string msg;
     if (y4mout) {
-        prepareY4MOut(params);
+        prepareY4MOut();
         const char* type = params.frame_type == 'p' ? "progressive" :
                            params.frame_type == 'q' ? "progressive" :
                            params.frame_type == 't' ? "tff" : "bff";
-        snprintf(msg, 256,
-                 "writing %d frames of %u/%u fps, %dx%d,\n"
-                 "%18s sar %d:%d, %s %s video.\n",
-                 vi.num_frames, vi.fps_numerator, vi.fps_denominator,
-            vi.width,
-                 vi.height, "", params.sar[0], params.sar[1],
-                 get_string_video_out(vi.pixel_type), type);
+        msg = std::format("writing {} frames of {}/{} fps, {}x{},\n",
+            vi.num_frames, vi.fps_numerator, vi.fps_denominator, vi.width,
+            vi.height);
+        msg += std::format("{:18} sar {}:{}, {} {} video.\n", "", params.sarnum,
+            params.sarden, get_string_video_out(vi.pixel_type), type);
     } else {
-        snprintf(msg, 256,
-                 "writing %d frames of %dx%d %s rawvideo.\n",
-                 vi.num_frames, vi.width, vi.height,
-                 get_string_video_out(vi.pixel_type));
+        msg = std::format("writing {} frames of {}x{} {} rawvideo.\n",
+             vi.num_frames, vi.width, vi.height,
+            get_string_video_out(vi.pixel_type));
     }
-    a2pm_log(LOG_INFO, msg);
+    a2pm_log(LOG_INFO, msg.c_str());
 
     int64_t elapsed = get_current_time();
 
-    int wrote = y4mout ? writeFrames<true>(params) : writeFrames<false>(params);
+    int wrote = y4mout ? writeFrames<true>() : writeFrames<false>();
 
     elapsed = get_current_time() - elapsed;
 
@@ -399,8 +443,8 @@ void Avs2PipeMod::outVideo(Params& params)
     a2pm_log(LOG_INFO, "total elapsed time is %.3f sec.\n",
              elapsed / 1000000.0);
 
-    validate(wrote != vi.num_frames, "only wrote %d of %d frames.\n",
-             wrote, vi.num_frames);
+    validate(wrote != vi.num_frames,
+        std::format("only wrote {} of {} frames.\n", wrote, vi.num_frames));
 }
 
 
@@ -455,10 +499,10 @@ int Avs2PipeMod::writePixValuesAsText()
 }
 
 
-void Avs2PipeMod::dumpPixValues(Params& params)
+void Avs2PipeMod::dumpPixValues()
 {
     validate(!vi.HasVideo(), "clip has no video.\n");
-    trim(params.trim);
+    trim();
 
     a2pm_log(LOG_INFO,
              "writing pixel values of %dx%dx%dframes to stdout as text.\n",
@@ -479,12 +523,12 @@ void Avs2PipeMod::dumpPixValues(Params& params)
     a2pm_log(LOG_INFO, "finished, wrote %d frames [%d%%].\n",
              wrote, 100 * wrote / vi.num_frames);
 
-    validate(wrote != vi.num_frames, "only wrote %d of %d frames.\n",
-             wrote, vi.num_frames);
+    validate(wrote != vi.num_frames, std::format("only wrote {} of {} frames.\n",
+             wrote, vi.num_frames));
 }
 
 
-void Avs2PipeMod::dumpPluginFiltersList(Params& params)
+void Avs2PipeMod::dumpPluginFiltersList()
 {
     printf("\navisynth_version %.3f / %s\n", version, versionString);
     printf("script_name      %s\n\n", input);
@@ -502,23 +546,152 @@ void Avs2PipeMod::dumpPluginFiltersList(Params& params)
     }
 }
 
+static inline void procIntProp(std::stringstream& ss, const AVSMap* map,
+    ise_t* env, const char* key)
+{
+    auto elms = env->propNumElements(map, key);
+    if (elms > 1) {
+        ss << "[";
+        for (auto i = 0; i < elms; ++i) {
+            ss << env->propGetInt(map, key, i, nullptr);
+            ss << (i < elms - 1 ? ", " : "]");
+        }
+    } else {
+        ss << env->propGetInt(map, key, 0, nullptr);
+    }
+}
 
-Avs2PipeMod* Avs2PipeMod::create(const char* input, const char* dll_path)
+static inline void procFloatProp(std::stringstream& ss, const AVSMap* map,
+    ise_t* env, const char* key)
+{
+    auto elms = env->propNumElements(map, key);
+    if (elms > 1) {
+        ss << "[";
+        for (auto i = 0; i < elms; ++i) {
+            ss << std::format("{:.07f}",
+                env->propGetFloat(map, key, i, nullptr))
+                << (i < elms - 1 ? ", " : "]");
+        }
+    } else {
+        ss << std::format("{:.07f}",
+            env->propGetFloat(map, key, 0, nullptr));
+    }
+}
+
+
+static inline void
+setData(std::stringstream& ss,  const AVSMap* map, const char* key, int idx,
+    ise_t* env)
+{
+    auto data = env->propGetData(map, key, idx, nullptr);
+    auto hint = env->propGetDataTypeHint(map, key, idx, nullptr);
+    if (hint == AVSPropDataTypeHint::PROPDATATYPEHINT_BINARY) {
+        auto size = env->propGetDataSize(map, key, idx, nullptr);
+        auto length = std::min(size, 16);
+        std::vector<uint8_t> v(data, data + length);
+        ss << "\"";
+        for (auto j = 0; j < length; ++j) {
+            ss << std::format("{:02x} ", v[j]);
+        }
+        ss << (length < size ? "...\"" : "\"");
+    } else {
+        ss << std::format("\"{}\"", data);
+    }
+}
+
+
+static inline void procDataProp(std::stringstream& ss, const AVSMap* map,
+    ise_t* env, const char* key)
+{
+    auto elms = env->propNumElements(map, key);
+    if (elms > 1) {
+        ss << "[";
+        for (auto i = 0; i < elms; ++i) {
+            setData(ss, map, key, i, env);
+            ss << (i < elms - 1 ? ", " : "]");
+        }
+    } else {
+        setData(ss, map, key, 0, env);
+    }
+}
+
+
+void Avs2PipeMod::dumpFrameProps()
+{
+    validate(version < 3.70, "frame properties does not exists.\n");
+    validate(!vi.HasVideo(), "clip has no video.\n");
+    trim();
+
+    auto setProp = [](const char* key, const std::stringstream& val,
+        const char* comma, std::stringstream& line) {
+        line << std::format("\"{}\": {}{}", key, val.str(), comma);
+    };
+
+    int passed = 0;
+    fputs("[\n", stdout);
+    while (passed < vi.num_frames) {
+        auto frame = clip->GetFrame(passed++, env);
+        auto map = env->getFramePropsRO(frame);
+        auto num = env->propNumKeys(map);
+
+        std::stringstream line;
+        line << "\t{";
+        for (auto i = 0; i < num; ++i) {
+            auto key = env->propGetKey(map, i);
+            auto t = env->propGetType(map, key);
+            auto comma = i == num - 1 ? "" : ", ";
+            std::stringstream ss;
+            if (t == 'i') {
+                procIntProp(ss, map, env, key);
+                setProp(key, ss, comma, line);
+                continue;
+            }
+            if (t == 'f') {
+                procFloatProp(ss, map, env, key);
+                setProp(key, ss, comma, line);
+                continue;
+            }
+            if (t == 's') {
+                procDataProp(ss, map, env, key);
+                setProp(key, ss, comma, line);
+            }
+        }
+        if (vi.num_frames == passed) {
+            line << "}\n";
+        } else {
+            line << "},\n";
+        }
+        fputs(line.str().c_str(), stdout);
+
+        fprintf(stderr, "\ravs2pipemod[info]: output %d/%d frame properties.",
+            passed, vi.num_frames);
+    }
+    fputs("]\n", stdout);
+    fputs("\n", stderr);
+    fflush(stdout);
+
+    validate(passed != vi.num_frames,
+        std::format("only output {} of {} frame properties.\n", passed,
+            vi.num_frames));
+}
+
+
+Avs2PipeMod* Avs2PipeMod::create(const char* input, Params& p)
 {
     typedef ise_t* (__stdcall *cse_t)(int);
-    constexpr int AVS_INTERFACE_VERSION = 6;
+    constexpr int AVS_INTERFACE_VERSION = 11;
 
     HMODULE dll = nullptr;
     ise_t* env = nullptr;
 
     try {
-        dll = LoadLibraryExA(dll_path ? dll_path : "avisynth", nullptr,
-                             LOAD_WITH_ALTERED_SEARCH_PATH);
+        const char* d = p.dll_path ? p.dll_path : "avisynth";
+        dll = LoadLibraryExA(d , nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
         validate(!dll, "failed to load avisynth.dll\n");
 
-        cse_t create_env = reinterpret_cast<cse_t>(
-            GetProcAddress(dll, "CreateScriptEnvironment"));
-        validate(!create_env, "failed to get CreateScriptEnvironment().\n");
+        auto pa = GetProcAddress(dll, "CreateScriptEnvironment");
+        validate(!pa, "failed to load avisynth.dll\n");
+        cse_t create_env = reinterpret_cast<cse_t>(pa);
 
         env = create_env(AVS_INTERFACE_VERSION);
         validate(!env, "failed to create avisynth script environment.\n");
@@ -528,9 +701,9 @@ Avs2PipeMod* Avs2PipeMod::create(const char* input, const char* dll_path)
         AVSValue res = env->Invoke("Import", AVSValue(input));
         validate(!res.IsClip(), "Script didn't return a clip.\n");
 
-        return new Avs2PipeMod(dll, env, res.AsClip(), input);
+        return new Avs2PipeMod(dll, env, res.AsClip(), input, p);
 
-    } catch (std::runtime_error& e) {
+    } catch (std::exception& e) {
         AVS_linkage = nullptr;
         if (env) {
             env->DeleteScriptEnvironment();

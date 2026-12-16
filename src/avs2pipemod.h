@@ -1,6 +1,4 @@
-// This is a personal academic project. Dear PVS-Studio, please check it.
 
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
 /*
  * Copyright (C) 2012-2016 Oka Motofumi <chikuzen.mo at gmail dot com>
  *
@@ -24,31 +22,35 @@
 #ifndef AVS2PIPEMOD_H
 #define AVS2PIPEMOD_H
 
-
+#if defined (_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #define NOGDI
 #include <windows.h>
 #include <avisynth.h>
+#else
+#include <avisynth/avisynth.h>
+#endif
 
-#define A2PM_VERSION "1.1.2"
-
+#define A2PM_VERSION "1.3.1"
 
 enum action_t {
+    A2PM_ACT_NOTHING = 0,
     A2PM_ACT_INFO,
     A2PM_ACT_BENCHMARK,
     A2PM_ACT_AUDIO,
     A2PM_ACT_VIDEO,
     A2PM_ACT_DUMP_PIXEL_VALUES_AS_TXT,
+    A2PM_ACT_DUMP_FRAME_PROPERTIES_AS_JSON,
     A2PM_ACT_FILTERS,
 #if 0
     A2PM_ACT_X264BD,
     A2PM_ACT_X264RAW,
 #endif
-    A2PM_ACT_NOTHING
 };
 
 enum format_type_t{
+    FMT_NOTHING = 0,
     FMT_RAWVIDEO,
     FMT_RAWVIDEO_VFLIP,
     FMT_YUV4MPEG2,
@@ -61,20 +63,31 @@ enum format_type_t{
     FMT_WITHOUT_TCFILE,
     FMT_WITH_TCFILE,
 #endif
-    FMT_NOTHING
 };
 
 
 struct Params {
     action_t action;
     format_type_t format_type;
-    int sar[2];
-    int trim[2];
+    int sarnum;
+    int sarden;
+    int trimstart;
+    int trimend;
     char frame_type;
     char* bit;
     int yuv_depth;
-    char* dll_path;
-    unsigned int chmask;
+    const char* dll_path;
+    uint32_t channel_mask;
+    int colorrange;
+    int colorprim;
+    int transfer;
+    int colormatrix;
+    int chromaloc;
+    Params() : action(A2PM_ACT_NOTHING), format_type(FMT_NOTHING), sarnum(0),
+        sarden(0), trimstart(0), trimend(0), frame_type(0), bit(nullptr),
+        yuv_depth(0), dll_path(nullptr), channel_mask(0),
+        colorrange(-1), colorprim(2), transfer(2), colormatrix(2),
+        chromaloc(-1) { }
 };
 
 
@@ -82,6 +95,7 @@ typedef IScriptEnvironment ise_t;
 
 class Avs2PipeMod {
     HMODULE dll;
+    Params& params;
     ise_t* env;
     PClip clip;
     VideoInfo vi;
@@ -92,27 +106,25 @@ class Avs2PipeMod {
     int numPlanes;
 
     void invokeFilter(const char* filter, AVSValue args, const char** names=nullptr);
-    void trim(int* args);
-    void prepareY4MOut(Params& params);
-    template <bool y4mout> int writeFrames(Params& params);
+    void trim();
+    void prepareY4MOut();
+    template <bool y4mout> int writeFrames();
     template <typename T> int writePixValuesAsText();
-
 public:
-    Avs2PipeMod(HMODULE dll, ise_t* env, PClip clip, const char* input);
+    Avs2PipeMod(HMODULE dll, ise_t* env, PClip clip, const char* input, Params& p);
     ~Avs2PipeMod();
     void info(bool act_info);
-    void benchmark(Params& params);
-    void outAudio(Params& params);
-    void outVideo(Params& params);
-    void dumpPixValues(Params& params);
-    void dumpPluginFiltersList(Params& params);
-#if 0
+    void benchmark();
+    void outAudio();
+    void outVideo();
+    void dumpPixValues();
+    void dumpPluginFiltersList();
+    void dumpFrameProps();
+/*
     void x264bd(Params& params);
     void x264raw(Params& params);
-#endif
-    static Avs2PipeMod* create(const char* input, const char* dll_path);
+*/
+    static Avs2PipeMod* create(const char* input, Params& p);
 };
-
-
 
 #endif /* AVS2PIPEMOD_H */

@@ -1,6 +1,3 @@
-// This is a personal academic project. Dear PVS-Studio, please check it.
-
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
 /*
 * Copyright (C) 2012-2016 Oka Motofumi <chikuzen.mo at gmail dot com>
 *
@@ -22,10 +19,10 @@
 */
 
 #include <memory>
+#include <format>
 #include "avs2pipemod.h"
 #include "utils.h"
 #include "getopt.h"
-
 
 
 static void usage()
@@ -90,12 +87,15 @@ static void usage()
 "\n"
 "   -dumptxt - dump pixel values as tab separated text to stdout.\n"
 "\n"
+"   -dumpprops - dump frame properties as JSON string to stdout.\n"
+"\n"
 "   -trim[=first_frame,last_frame  default 0,0]\n"
 "        add Trim(first_frame,last_frame) to input script.\n"
 "        in info, this option is ignored.\n"
 "\n"
-"   -dll[=path to avisynth.dll  default \"avisynth\"]"
+"   -dll[=path to avisynth.dll  default \"avisynth\"]\n"
 "        specify which avisynth.dll is used.\n"
+"\n"
 "note1 : in yuv4mpeg2 output mode, RGB input that has 720pix height or more\n"
 "        will be converted to YUV with Rec.709 coefficients instead of Rec.601.\n"
 "\n"
@@ -104,7 +104,9 @@ static void usage()
 "        however, there are some applications that accept such invalid files\n"
 "        instead of supporting WAVEFORMATEXTENSIBLE.\n"
 "\n"
-"note3 : '-extwav' supports only general speaker positions.\n"
+"note3 : speaker positions in files output by '-extwav' are set using\n"
+"        the clip property from avs+.\n"
+"        if it is not set, general speaker positions are used instead.\n"
 "\n"
 " Chan. MS channels                Description\n"
 " ----- -------------------------  ----------------\n"
@@ -152,6 +154,7 @@ static void parse_opts(int argc, char **argv, Params& p)
 #endif
         { "dumpyuv", no_argument, nullptr, 'd' }, /* for backward compatibility */
         { "dumptxt", no_argument, nullptr, 'd' },
+        { "dumpprops", no_argument, nullptr, 'j' },
         { "filters", no_argument, nullptr, 'f' },
         { "trim", required_argument, nullptr, 'T' },
         { "dll", required_argument, nullptr, 'D' },
@@ -161,7 +164,7 @@ static void parse_opts(int argc, char **argv, Params& p)
 
     int index = 0;
     int parse = 0;
-    p.action = A2PM_ACT_NOTHING;
+    int ret;
 
     while ((parse = getopt_long_only(argc, argv, short_opts, long_opts, &index)) != -1) {
         switch(parse) {
@@ -193,9 +196,9 @@ static void parse_opts(int argc, char **argv, Params& p)
             p.format_type = FMT_YUV4MPEG2;
             p.frame_type = parse;
             if (optarg) {
-                sscanf(optarg, "%d:%d", &p.sar[0], &p.sar[1]);
-                validate(p.sar[0] < 0 || p.sar[1] < 0,
-                         "invalid argument \"%s\".\n\n", optarg);
+                ret = sscanf(optarg, "%d:%d", &p.sarnum, &p.sarden);
+                validate(p.sarnum < 0 || p.sarden < 0,
+                         std::format("invalid argument \"{}\".\n\n", optarg));
             }
             break;
         case 'v':
@@ -243,14 +246,17 @@ static void parse_opts(int argc, char **argv, Params& p)
         case 'd':
             p.action = A2PM_ACT_DUMP_PIXEL_VALUES_AS_TXT;
             break;
+        case 'j':
+            p.action = A2PM_ACT_DUMP_FRAME_PROPERTIES_AS_JSON;
+            break;
         case 'T':
-            sscanf(optarg, "%d,%d", &p.trim[0], &p.trim[1]);
+            ret = sscanf(optarg, "%d,%d", &p.trimstart, &p.trimend);
             break;
         case 'D':
             p.dll_path = optarg;
             break;
         case 'Y':
-            sscanf(optarg, "%d", &p.yuv_depth);
+            ret = sscanf(optarg, "%d", &p.yuv_depth);
             validate(p.yuv_depth != 9 && p.yuv_depth != 10 && p.yuv_depth != 12
                         && p.yuv_depth != 14 && p.yuv_depth != 16,
                      "invalid bits specified.");
@@ -270,25 +276,33 @@ int main(int argc, char** argv)
         return -1;
     }
 
+#if defined(_WIN32)
+    auto cp = GetConsoleOutputCP();
+#else
+    #define SetConsoleOutputCP(X)
+#endif;
+    SetConsoleOutputCP(CP_UTF8);
+
+
     try {
-        Params params = {};
+        auto params = Params();
         parse_opts(argc, argv, params);
 
         std::unique_ptr<Avs2PipeMod> a2pm(
-            Avs2PipeMod::create(argv[argc - 1], params.dll_path));
+            Avs2PipeMod::create(argv[argc - 1], params));
 
         switch(params.action) {
         case A2PM_ACT_INFO:
             a2pm->info(true);
             break;
         case A2PM_ACT_BENCHMARK:
-            a2pm->benchmark(params);
+            a2pm->benchmark();
             break;
         case A2PM_ACT_AUDIO:
-            a2pm->outAudio(params);
+            a2pm->outAudio();
             break;
         case A2PM_ACT_VIDEO:
-            a2pm->outVideo(params);
+            a2pm->outVideo();
             break;
 #if 0
         case A2PM_ACT_X264BD:
@@ -299,10 +313,13 @@ int main(int argc, char** argv)
             break;
 #endif
         case A2PM_ACT_DUMP_PIXEL_VALUES_AS_TXT:
-            a2pm->dumpPixValues(params);
+            a2pm->dumpPixValues();
+            break;
+        case A2PM_ACT_DUMP_FRAME_PROPERTIES_AS_JSON:
+            a2pm->dumpFrameProps();
             break;
         case A2PM_ACT_FILTERS:
-            a2pm->dumpPluginFiltersList(params);
+            a2pm->dumpPluginFiltersList();
             break;
         default:
             break;
@@ -311,11 +328,14 @@ int main(int argc, char** argv)
         if (e.what()) {
             fprintf(stderr, "avs2pipemod64[error]: %s", e.what());
         }
+        SetConsoleOutputCP(cp);
         exit(-1);
     } catch (AvisynthError& e) {
-        fprintf(stderr, "avs2pipemod64[error]: %s", e.msg);
+        fprintf(stderr, "avs2pipemod[error]: %s", e.msg);
+        SetConsoleOutputCP(cp);
         exit(-1);
     }
+    SetConsoleOutputCP(cp);
 
     return 0;
 }

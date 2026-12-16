@@ -24,37 +24,28 @@
 
 
 #include <cstdio>
-#include <malloc.h>
+#if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #define VC_EXTRALEAN
 #define NOMINMAX
 #define NOGDI
 #include <windows.h>
 #include <avisynth.h>
+#include <avs/alignment.h>
+#else
+#include <avisynth/avisynth.h>
+#include <avisynth/avs/alignment.h>
+#endif
 #include "utils.h"
-
-void validate(bool cond, const char* msg, ...)
-{
-    if (!cond) return;
-
-    char buff[256];
-    va_list args;
-
-    va_start(args, msg);
-    vsnprintf(buff, 256, msg, args);
-    va_end(args);
-
-    throw std::runtime_error(buff);
-}
 
 
 void a2pm_log(int level, const char *message, ...)
 {
     va_list args;
     fprintf(stderr,
-        level == LOG_INFO ? "avs2pipemod [info]: " :
-        level == LOG_REPEAT ? "\ravs2pipemod [info]: " :
-        level == LOG_WARNING ? "avs2pipemod [warning]: " : "");
+        level == LOG_INFO ? "avs2pipemod[info]: " :
+        level == LOG_REPEAT ? "\ravs2pipemod[info]: " :
+        level == LOG_WARNING ? "avs2pipemod[warning]: " : "");
 
     va_start(args, message);
     vfprintf(stderr, message, args);
@@ -226,7 +217,7 @@ const char* get_string_video_out(int pix_type)
 }
 
 
-const char* get_string_y4mheader(int pix_type)
+const char* get_string_y4mheader(int pix_type, int chromaloc)
 {
     switch (pix_type) {
     case VideoInfo::CS_Y8:          return "mono";
@@ -235,7 +226,13 @@ const char* get_string_y4mheader(int pix_type)
     case VideoInfo::CS_YV411:       return "411";
 
     case VideoInfo::CS_YV12:
-    case VideoInfo::CS_I420:        return "420mpeg2";
+    case VideoInfo::CS_I420:
+        switch (chromaloc) {
+        case 0:                     return "420mpeg2";
+        case 1:                     return "420jpeg";
+        case 2:                     return "420paldv";
+        default:                    return "420mpeg2";
+    }
     case VideoInfo::CS_YUV420P10:   return "420p10";
     case VideoInfo::CS_YUV420P12:   return "420p12";
     case VideoInfo::CS_YUV420P14:   return "420p14";
@@ -285,6 +282,41 @@ int get_num_planes(int pixel_type)
     return (pixel_type & VideoInfo::CS_YUVA) ? 4 : 3;
 }
 
+void convert_channelmask_to_string(uint32_t cm, std::string& cmstr)
+{
+    cmstr = "";
+    struct {
+        int mask;
+        const char* pos;
+    } array[] = {
+        {MASK_SPEAKER_FRONT_LEFT, " FL"},
+        {MASK_SPEAKER_FRONT_RIGHT," FR"},
+        {MASK_SPEAKER_FRONT_CENTER, " FC"},
+        {MASK_SPEAKER_LOW_FREQUENCY, " LF"},
+        {MASK_SPEAKER_BACK_LEFT, " BL"},
+        {MASK_SPEAKER_BACK_RIGHT, " BR"},
+        {MASK_SPEAKER_FRONT_LEFT_OF_CENTER, " FLC"},
+        {MASK_SPEAKER_FRONT_RIGHT_OF_CENTER, " FRC"},
+        {MASK_SPEAKER_BACK_CENTER, " BC"},
+        {MASK_SPEAKER_SIDE_LEFT, " SL"},
+        {MASK_SPEAKER_SIDE_RIGHT, " SR"},
+        {MASK_SPEAKER_TOP_CENTER, " TC"},
+        {MASK_SPEAKER_TOP_FRONT_LEFT, " TFL"},
+        {MASK_SPEAKER_TOP_FRONT_CENTER, " TFC"},
+        {MASK_SPEAKER_TOP_FRONT_RIGHT, " TFR"},
+        {MASK_SPEAKER_TOP_BACK_LEFT, " TBL"},
+        {MASK_SPEAKER_TOP_BACK_CENTER, " TBC"},
+        {MASK_SPEAKER_TOP_BACK_RIGHT, " TBR"},
+        {0, nullptr},
+    };
+    for (int i = 0; array[i].mask != 0; ++i) {
+        if (cm & array[i].mask) cmstr += array[i].pos;
+    }
+    if (cmstr.length() > 0) {
+        cmstr = cmstr.substr(1);
+    }
+}
+
 #if 0
 const char* get_string_filter(int pix_type)
 {
@@ -332,7 +364,7 @@ x264raw_t get_string_x264raw(int pix_type)
 
 Buffer::Buffer(size_t size, size_t align)
 {
-    buff = _aligned_malloc(size, align);
+    buff = avs_malloc(size, align);
     if (!buff) {
         throw std::runtime_error("failed to allocate buffer.");
     }
@@ -340,7 +372,7 @@ Buffer::Buffer(size_t size, size_t align)
 
 Buffer::~Buffer()
 {
-    _aligned_free(buff);
+    avs_free(buff);
     buff = nullptr;
 }
 

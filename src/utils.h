@@ -29,8 +29,13 @@
 #include <cstdarg>
 #include <stdexcept>
 
-
-void validate(bool cond, const char* message, ...);
+template <typename T>
+static inline void validate(bool cond, T msg)
+{
+    if (cond) {
+        throw std::runtime_error(msg);
+    }
+}
 
 
 enum {
@@ -45,11 +50,13 @@ const char* get_string_info(int pix_type);
 
 const char* get_string_video_out(int pix_type);
 
-const char* get_string_y4mheader(int pix_type);
+const char* get_string_y4mheader(int pix_type, int chromaloc);
 
 int get_sample_bits(int pixel_type);
 
 int get_num_planes(int pixel_type);
+
+void convert_channelmask_to_string(uint32_t cm, std::string& cmstr);
 
 //const char* get_string_filter(int pix_type);
 
