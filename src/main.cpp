@@ -280,7 +280,7 @@ int main(int argc, char** argv)
     auto cp = GetConsoleOutputCP();
 #else
     #define SetConsoleOutputCP(X)
-#endif;
+#endif
     SetConsoleOutputCP(CP_UTF8);
 
 

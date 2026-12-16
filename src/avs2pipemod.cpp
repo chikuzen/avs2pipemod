@@ -34,7 +34,7 @@
 #include "wave.h"
 
 
-static const AVS_Linkage* AVS_linkage = nullptr;
+const AVS_Linkage* AVS_linkage = nullptr;
 
 static inline int64_t get_current_time(void)
 {
@@ -123,19 +123,13 @@ void Avs2PipeMod::info(bool act_info)
     }
 
     if (vi.HasAudio() && act_info) {
-        std::string cmstr;
-        convert_channelmask_to_string(params.channel_mask, cmstr);
-        if (cmstr == "") cmstr = "None";
-
         printf("a:sample_rate    %d\n", vi.audio_samples_per_second);
         printf("a:format         %s\n",
                vi.sample_type == SAMPLE_FLOAT ? "float" : "integer");
         printf("a:bit_depth      %d\n", vi.BytesPerChannelSample() * 8);
         printf("a:channels       %d\n", vi.AudioChannels());
         printf("a:samples        %" PRIi64 "\n", vi.num_audio_samples);
-        printf("a:channel_mask    %u\n\n",
-            AvsVersion::AVISYNTH_INTERFACE_VERSION >= 10 ? vi.GetChannelMask() : 0U);
-        //printf("a:channel_mask   %s\n", cmstr.c_str());
+        printf("a:channel_mask    %u\n\n", params.channel_mask);
         printf("a:duration[sec]  %.3f\n\n",
                1.0 * vi.num_audio_samples / vi.audio_samples_per_second);
         
@@ -232,19 +226,17 @@ void Avs2PipeMod::outAudio()
     uint64_t target = vi.num_audio_samples;
     auto buff = Buffer(size * count);
     void* data = buff.data();
-    params.chmask = AvsVersion::AVISYNTH_INTERFACE_VERSION >= 10 ? vi.GetChannelMask() : 0;
+    if (version > 3.72 && vi.IsChannelMaskKnown()) {
+        params.channel_mask = vi.GetChannelMask();
+    }
 
-    vi.nchannels > 1 ? a2pm_log(LOG_INFO, "writing %.3f seconds of %zu Hz, %d channels, %d Bits [channelmask=%d] audio stream.\n",
-        1.0 * target / count, count, vi.nchannels, vi.BytesPerChannelSample() * 8, params.chmask) :
-        a2pm_log(LOG_INFO, "writing %.3f seconds of %zu Hz, %d channel, %d Bits [channelmask=%d] audio stream.\n",
-            1.0 * target / count, count, vi.nchannels, vi.BytesPerChannelSample() * 8, params.chmask);
+    a2pm_log(LOG_INFO, "writing %.3f seconds of %zu Hz, %d channel%s, %d Bits [channelmask=%u] audio stream.\n",
+             1.0 * target / count, count, vi.nchannels, vi.nchannels > 1 ? "s" : "",
+             vi.BytesPerChannelSample() * 8, params.channel_mask);
 
     int64_t elapsed = get_current_time();
 
     if (params.format_type != FMT_RAWAUDIO) {
-        if (version > 3.72 && vi.IsChannelMaskKnown()) {
-            params.channel_mask = vi.GetChannelMask();
-        }
         write_audio_file_header(params, vi, version);
     }
 
