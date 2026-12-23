@@ -53,6 +53,8 @@ static void usage()
 "\n"
 "   -y4mp[=sar  default 0:0]\n"
 "        output yuv4mpeg2 format video to stdout as progressive.\n"
+"   -q, -y4mq[=sar  default 0:0]\n"
+"        output progressive 10-bit yuv4mpeg2 video to stdout.\n"
 "   -y4mt[=sar  default 0:0]\n"
 "        output yuv4mpeg2 format video to stdout as tff interlaced.\n"
 "   -y4mb[=sar  default 0:0]\n"
@@ -178,26 +180,19 @@ static void parse_opts(int argc, char **argv, Params& p)
                             parse == 'a' ? FMT_RAWAUDIO : FMT_WAVEFORMATEX;
             break;
         case 'q':
-            p.yuv_depth = 10;
-            p.action = A2PM_ACT_VIDEO;
-            p.format_type = FMT_YUV4MPEG2;
-            p.frame_type = parse;
-            if (optarg) {
-                ret = sscanf(optarg, "%d:%d", &p.sarnum, &p.sarden);
-                validate(p.sarnum < 0 || p.sarden < 0,
-                    std::format("invalid argument \"{}\".\n\n", optarg));
-            }
-            break;
         case 't':
         case 'b':
         case 'p':
-            p.yuv_depth = 10;
             p.action = A2PM_ACT_VIDEO;
             p.format_type = FMT_YUV4MPEG2;
-            p.frame_type = parse;
+            p.force10Bit = parse == 'q';
+            p.frame_type = p.force10Bit ? 'p' : parse;
             if (optarg) {
-                ret = sscanf(optarg, "%d:%d", &p.sarnum, &p.sarden);
-                validate(p.sarnum < 0 || p.sarden < 0,
+                // Short options retain the '=' in -q=4:3.
+                const char* sar = optarg + (*optarg == '=');
+                char extra;
+                ret = sscanf(sar, "%d:%d%c", &p.sarnum, &p.sarden, &extra);
+                validate(ret != 2 || p.sarnum < 0 || p.sarden < 0,
                          std::format("invalid argument \"{}\".\n\n", optarg));
             }
             break;

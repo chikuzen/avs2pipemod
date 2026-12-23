@@ -298,9 +298,18 @@ void Avs2PipeMod::prepareY4MOut()
     if (vi.IsRGB48() || vi.IsRGB64() || vi.IsPlanarRGB()) {
         throw std::runtime_error("unsupported format.");
     }
-    if (sampleBits == 32 || (vi.IsY() && (sampleBits >= 10 && sampleBits < 16))) {
+    if (params.force10Bit) {
+        if (get_sample_bits(vi.pixel_type) != 10) {
+            AVSValue args[] = { clip, 10 };
+            invokeFilter("ConvertBits", AVSValue(args, 2));
+        }
+        validate(get_sample_bits(vi.pixel_type) != 10, "failed to convert video to 10-bit.\n");
+    } else if (sampleBits == 32 || (vi.IsY() && sampleBits >= 10 && sampleBits < 16)) {
         invokeFilter("ConvertTo16bit", clip);
     }
+
+    // Packed RGB and YUY2 become planar during Y4M preparation.
+    numPlanes = vi.IsY() ? 1 : get_num_planes(vi.pixel_type);
 }
 
 
@@ -353,6 +362,7 @@ int Avs2PipeMod::writeFrames()
             range = " XCOLORRANGE=LIMITED";
         }
         const char* color = get_string_y4mheader(vi.pixel_type, params.chromaloc);
+        validate(!color, "unsupported pixel format for YUV4MPEG2 output.\n");
         auto header = std::format(
             "YUV4MPEG2 W{} H{} F{}:{} I{} A{}:{} C{}{}"
             " XCOLORPRIMARIES={} XTRANSFER={} XCOLORMATRIX={}",
@@ -412,7 +422,6 @@ void Avs2PipeMod::outVideo()
     if (y4mout) {
         prepareY4MOut();
         const char* type = params.frame_type == 'p' ? "progressive" :
-                           params.frame_type == 'q' ? "progressive" :
                            params.frame_type == 't' ? "tff" : "bff";
         msg = std::format("writing {} frames of {}/{} fps, {}x{},\n",
             vi.num_frames, vi.fps_numerator, vi.fps_denominator, vi.width,

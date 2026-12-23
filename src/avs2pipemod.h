@@ -74,6 +74,7 @@ struct Params {
     int trimstart;
     int trimend;
     char frame_type;
+    bool force10Bit = false;
     char* bit;
     int yuv_depth;
     const char* dll_path;
