@@ -23,7 +23,7 @@ Usage
 	Then help will be displayed.
 
 Requirements:
-	- Avisynth2.6.0final / Avisynth+ 3.7.5 or later.
+	- AviSynth+ 3.7.3 or later.
 	- Windows 7 sp1 or later.
 	- Microsoft Visual C++ Redistributable v14.
 

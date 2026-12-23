@@ -44,8 +44,10 @@ static inline int64_t get_current_time(void)
 }
 
 
-Avs2PipeMod::Avs2PipeMod(HMODULE d, ise_t* e, PClip c, const char* in, Params& p) :
-    dll(d), env(e), clip(c), input(in), versionString("unknown"), params(p)
+Avs2PipeMod::Avs2PipeMod(HMODULE d, ise_t* e, PClip c, const char* in,
+    Params& p, int apiVersion) :
+    dll(d), params(p), env(e), interfaceVersion(apiVersion), clip(c),
+    versionString("unknown"), input(in)
 {
     vi = clip->GetVideoInfo();
 
@@ -573,11 +575,12 @@ static inline void procFloatProp(std::stringstream& ss, const AVSMap* map,
 
 static inline void
 setData(std::stringstream& ss,  const AVSMap* map, const char* key, int idx,
-    ise_t* env)
+    ise_t* env, bool hasDataHint)
 {
     auto data = env->propGetData(map, key, idx, nullptr);
-    auto hint = env->propGetDataTypeHint(map, key, idx, nullptr);
-    if (hint == AVSPropDataTypeHint::PROPDATATYPEHINT_BINARY) {
+    // Interface 10 cannot distinguish binary buffers from strings.
+    if (!hasDataHint || env->propGetDataTypeHint(map, key, idx, nullptr) ==
+            AVSPropDataTypeHint::PROPDATATYPEHINT_BINARY) {
         auto size = env->propGetDataSize(map, key, idx, nullptr);
         auto length = std::min(size, 16);
         std::vector<uint8_t> v(data, data + length);
@@ -593,17 +596,17 @@ setData(std::stringstream& ss,  const AVSMap* map, const char* key, int idx,
 
 
 static inline void procDataProp(std::stringstream& ss, const AVSMap* map,
-    ise_t* env, const char* key)
+    ise_t* env, const char* key, bool hasDataHint)
 {
     auto elms = env->propNumElements(map, key);
     if (elms > 1) {
         ss << "[";
         for (auto i = 0; i < elms; ++i) {
-            setData(ss, map, key, i, env);
+            setData(ss, map, key, i, env, hasDataHint);
             ss << (i < elms - 1 ? ", " : "]");
         }
     } else {
-        setData(ss, map, key, 0, env);
+        setData(ss, map, key, 0, env, hasDataHint);
     }
 }
 
@@ -644,7 +647,7 @@ void Avs2PipeMod::dumpFrameProps()
                 continue;
             }
             if (t == 's') {
-                procDataProp(ss, map, env, key);
+                procDataProp(ss, map, env, key, interfaceVersion >= 11);
                 setProp(key, ss, comma, line);
             }
         }
@@ -671,7 +674,6 @@ void Avs2PipeMod::dumpFrameProps()
 Avs2PipeMod* Avs2PipeMod::create(const char* input, Params& p)
 {
     typedef ise_t* (__stdcall *cse_t)(int);
-    constexpr int AVS_INTERFACE_VERSION = 11;
 
     HMODULE dll = nullptr;
     ise_t* env = nullptr;
@@ -685,17 +687,22 @@ Avs2PipeMod* Avs2PipeMod::create(const char* input, Params& p)
         validate(!pa, "failed to load avisynth.dll\n");
         cse_t create_env = reinterpret_cast<cse_t>(pa);
 
-        env = create_env(AVS_INTERFACE_VERSION);
-        validate(!env, "failed to create avisynth script environment.\n");
+        int apiVersion = 11;
+        env = create_env(apiVersion);
+        if (!env) {
+            apiVersion = 10;  // AviSynth+ 3.7.3
+            env = create_env(apiVersion);
+        }
+        validate(!env, "failed to create AviSynth environment (interface 11 or 10 required).\n");
 
         AVS_linkage = env->GetAVSLinkage();
 
         AVSValue res = env->Invoke("Import", AVSValue(input));
         validate(!res.IsClip(), "Script didn't return a clip.\n");
 
-        return new Avs2PipeMod(dll, env, res.AsClip(), input, p);
+        return new Avs2PipeMod(dll, env, res.AsClip(), input, p, apiVersion);
 
-    } catch (std::exception& e) {
+    } catch (const std::exception&) {
         AVS_linkage = nullptr;
         if (env) {
             env->DeleteScriptEnvironment();
@@ -703,7 +710,7 @@ Avs2PipeMod* Avs2PipeMod::create(const char* input, Params& p)
         if (dll) {
             FreeLibrary(dll);
         }
-        throw e;
+        throw;
     } catch (AvisynthError e) {
         fprintf(stderr, "avs2pipemod64[error]: %s\n", e.msg);
         AVS_linkage = nullptr;
