@@ -1,3 +1,4 @@
+
 /*
  * Copyright (C) 2012-2016 Oka Motofumi <chikuzen.mo at gmail dot com>
  *
@@ -73,6 +74,7 @@ struct Params {
     int trimstart;
     int trimend;
     char frame_type;
+    bool force10Bit = false;
     char* bit;
     int yuv_depth;
     const char* dll_path;
@@ -96,6 +98,7 @@ class Avs2PipeMod {
     HMODULE dll;
     Params& params;
     ise_t* env;
+    const int interfaceVersion;
     PClip clip;
     VideoInfo vi;
     float version;
@@ -110,7 +113,8 @@ class Avs2PipeMod {
     template <bool y4mout> int writeFrames();
     template <typename T> int writePixValuesAsText();
 public:
-    Avs2PipeMod(HMODULE dll, ise_t* env, PClip clip, const char* input, Params& p);
+    Avs2PipeMod(HMODULE dll, ise_t* env, PClip clip, const char* input,
+        Params& p, int apiVersion);
     ~Avs2PipeMod();
     void info(bool act_info);
     void benchmark();

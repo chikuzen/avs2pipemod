@@ -46,3 +46,10 @@
 /vs2022/.vs/
 /vs2022/avs2pipemod/
 /vs2022/x64/
+*.ipch
+vs2022/.vs/avs2pipemod/v16/.suo
+/vs2022/.vs
+/vs2022/avs2pipemod/x64
+/vs2022/x64
+vs2022/x64/Debug/avs2pipemod.pdb
+*.pdb

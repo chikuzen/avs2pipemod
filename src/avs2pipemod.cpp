@@ -34,7 +34,7 @@
 #include "wave.h"
 
 
-static const AVS_Linkage* AVS_linkage = nullptr;
+const AVS_Linkage* AVS_linkage = nullptr;
 
 static inline int64_t get_current_time(void)
 {
@@ -44,8 +44,10 @@ static inline int64_t get_current_time(void)
 }
 
 
-Avs2PipeMod::Avs2PipeMod(HMODULE d, ise_t* e, PClip c, const char* in, Params& p) :
-    dll(d), env(e), clip(c), input(in), versionString("unknown"), params(p)
+Avs2PipeMod::Avs2PipeMod(HMODULE d, ise_t* e, PClip c, const char* in,
+    Params& p, int apiVersion) :
+    dll(d), params(p), env(e), interfaceVersion(apiVersion), clip(c),
+    versionString("unknown"), input(in)
 {
     vi = clip->GetVideoInfo();
 
@@ -67,8 +69,9 @@ Avs2PipeMod::Avs2PipeMod(HMODULE d, ise_t* e, PClip c, const char* in, Params& p
 
 
 Avs2PipeMod::~Avs2PipeMod()
-{
-    clip.~PClip();
+{    
+    //clip.~PClip();//manual destructor call: 
+    clip = nullptr;  // Force destruction of clip while the environment and DLL are still valid
     AVS_linkage = nullptr;
     env->DeleteScriptEnvironment();
     FreeLibrary(dll);
@@ -122,20 +125,16 @@ void Avs2PipeMod::info(bool act_info)
     }
 
     if (vi.HasAudio() && act_info) {
-        std::string cmstr;
-        convert_channelmask_to_string(params.channel_mask, cmstr);
-        if (cmstr == "") cmstr = "None";
-
         printf("a:sample_rate    %d\n", vi.audio_samples_per_second);
         printf("a:format         %s\n",
                vi.sample_type == SAMPLE_FLOAT ? "float" : "integer");
         printf("a:bit_depth      %d\n", vi.BytesPerChannelSample() * 8);
         printf("a:channels       %d\n", vi.AudioChannels());
         printf("a:samples        %" PRIi64 "\n", vi.num_audio_samples);
-        printf("a:channel_mask   %s\n", cmstr.c_str());
+        printf("a:channel_mask    %u\n\n", params.channel_mask);
         printf("a:duration[sec]  %.3f\n\n",
                1.0 * vi.num_audio_samples / vi.audio_samples_per_second);
-
+        
     }
 }
 
@@ -229,16 +228,17 @@ void Avs2PipeMod::outAudio()
     uint64_t target = vi.num_audio_samples;
     auto buff = Buffer(size * count);
     void* data = buff.data();
+    if (version > 3.72 && vi.IsChannelMaskKnown()) {
+        params.channel_mask = vi.GetChannelMask();
+    }
 
-    a2pm_log(LOG_INFO, "writing %.3f seconds of %zu Hz, %d channel audio.\n",
-             1.0 * target / count, count, vi.nchannels);
+    a2pm_log(LOG_INFO, "writing %.3f seconds of %zu Hz, %d channel%s, %d Bits [channelmask=%u] audio stream.\n",
+             1.0 * target / count, count, vi.nchannels, vi.nchannels > 1 ? "s" : "",
+             vi.BytesPerChannelSample() * 8, params.channel_mask);
 
     int64_t elapsed = get_current_time();
 
     if (params.format_type != FMT_RAWAUDIO) {
-        if (version > 3.72 && vi.IsChannelMaskKnown()) {
-            params.channel_mask = vi.GetChannelMask();
-        }
         write_audio_file_header(params, vi, version);
     }
 
@@ -257,6 +257,8 @@ void Avs2PipeMod::outAudio()
     fflush(stdout);
 
     elapsed = get_current_time() - elapsed;
+
+    fprintf(stderr, "%s", "\n");
 
     a2pm_log(LOG_INFO, "total elapsed time is %.3f sec.\n",
              elapsed / 1000000.0);
@@ -296,9 +298,18 @@ void Avs2PipeMod::prepareY4MOut()
     if (vi.IsRGB48() || vi.IsRGB64() || vi.IsPlanarRGB()) {
         throw std::runtime_error("unsupported format.");
     }
-    if (sampleBits == 32 || (vi.IsY() && (sampleBits >= 10 && sampleBits < 16))) {
+    if (params.force10Bit) {
+        if (get_sample_bits(vi.pixel_type) != 10) {
+            AVSValue args[] = { clip, 10 };
+            invokeFilter("ConvertBits", AVSValue(args, 2));
+        }
+        validate(get_sample_bits(vi.pixel_type) != 10, "failed to convert video to 10-bit.\n");
+    } else if (sampleBits == 32 || (vi.IsY() && sampleBits >= 10 && sampleBits < 16)) {
         invokeFilter("ConvertTo16bit", clip);
     }
+
+    // Packed RGB and YUY2 become planar during Y4M preparation.
+    numPlanes = vi.IsY() ? 1 : get_num_planes(vi.pixel_type);
 }
 
 
@@ -351,6 +362,7 @@ int Avs2PipeMod::writeFrames()
             range = " XCOLORRANGE=LIMITED";
         }
         const char* color = get_string_y4mheader(vi.pixel_type, params.chromaloc);
+        validate(!color, "unsupported pixel format for YUV4MPEG2 output.\n");
         auto header = std::format(
             "YUV4MPEG2 W{} H{} F{}:{} I{} A{}:{} C{}{}"
             " XCOLORPRIMARIES={} XTRANSFER={} XCOLORMATRIX={}",
@@ -526,10 +538,10 @@ void Avs2PipeMod::dumpPluginFiltersList()
 
     try {
         auto filters = std::string(env->GetVar("$PluginFunctions$").AsString(""));
-        size_t pos = filters.find(" ");
+        size_t pos = filters.find(' ');
         while (pos != std::string::npos) {
             filters.replace(pos, 1, "\n");
-            pos = filters.find(" ");
+            pos = filters.find(' ');
         }
         printf("%s\n", filters.c_str());
     } catch (...) {
@@ -572,11 +584,12 @@ static inline void procFloatProp(std::stringstream& ss, const AVSMap* map,
 
 static inline void
 setData(std::stringstream& ss,  const AVSMap* map, const char* key, int idx,
-    ise_t* env)
+    ise_t* env, bool hasDataHint)
 {
     auto data = env->propGetData(map, key, idx, nullptr);
-    auto hint = env->propGetDataTypeHint(map, key, idx, nullptr);
-    if (hint == AVSPropDataTypeHint::PROPDATATYPEHINT_BINARY) {
+    // Interface 10 cannot distinguish binary buffers from strings.
+    if (!hasDataHint || env->propGetDataTypeHint(map, key, idx, nullptr) ==
+            AVSPropDataTypeHint::PROPDATATYPEHINT_BINARY) {
         auto size = env->propGetDataSize(map, key, idx, nullptr);
         auto length = std::min(size, 16);
         std::vector<uint8_t> v(data, data + length);
@@ -592,17 +605,17 @@ setData(std::stringstream& ss,  const AVSMap* map, const char* key, int idx,
 
 
 static inline void procDataProp(std::stringstream& ss, const AVSMap* map,
-    ise_t* env, const char* key)
+    ise_t* env, const char* key, bool hasDataHint)
 {
     auto elms = env->propNumElements(map, key);
     if (elms > 1) {
         ss << "[";
         for (auto i = 0; i < elms; ++i) {
-            setData(ss, map, key, i, env);
+            setData(ss, map, key, i, env, hasDataHint);
             ss << (i < elms - 1 ? ", " : "]");
         }
     } else {
-        setData(ss, map, key, 0, env);
+        setData(ss, map, key, 0, env, hasDataHint);
     }
 }
 
@@ -643,7 +656,7 @@ void Avs2PipeMod::dumpFrameProps()
                 continue;
             }
             if (t == 's') {
-                procDataProp(ss, map, env, key);
+                procDataProp(ss, map, env, key, interfaceVersion >= 11);
                 setProp(key, ss, comma, line);
             }
         }
@@ -670,7 +683,6 @@ void Avs2PipeMod::dumpFrameProps()
 Avs2PipeMod* Avs2PipeMod::create(const char* input, Params& p)
 {
     typedef ise_t* (__stdcall *cse_t)(int);
-    constexpr int AVS_INTERFACE_VERSION = 11;
 
     HMODULE dll = nullptr;
     ise_t* env = nullptr;
@@ -684,17 +696,22 @@ Avs2PipeMod* Avs2PipeMod::create(const char* input, Params& p)
         validate(!pa, "failed to load avisynth.dll\n");
         cse_t create_env = reinterpret_cast<cse_t>(pa);
 
-        env = create_env(AVS_INTERFACE_VERSION);
-        validate(!env, "failed to create avisynth script environment.\n");
+        int apiVersion = 11;
+        env = create_env(apiVersion);
+        if (!env) {
+            apiVersion = 10;  // AviSynth+ 3.7.3
+            env = create_env(apiVersion);
+        }
+        validate(!env, "failed to create AviSynth environment (interface 11 or 10 required).\n");
 
         AVS_linkage = env->GetAVSLinkage();
 
         AVSValue res = env->Invoke("Import", AVSValue(input));
         validate(!res.IsClip(), "Script didn't return a clip.\n");
 
-        return new Avs2PipeMod(dll, env, res.AsClip(), input, p);
+        return new Avs2PipeMod(dll, env, res.AsClip(), input, p, apiVersion);
 
-    } catch (std::exception& e) {
+    } catch (const std::exception&) {
         AVS_linkage = nullptr;
         if (env) {
             env->DeleteScriptEnvironment();
@@ -702,9 +719,9 @@ Avs2PipeMod* Avs2PipeMod::create(const char* input, Params& p)
         if (dll) {
             FreeLibrary(dll);
         }
-        throw e;
+        throw;
     } catch (AvisynthError e) {
-        fprintf(stderr, "avs2pipemod[error]: %s\n", e.msg);
+        fprintf(stderr, "avs2pipemod64[error]: %s\n", e.msg);
         AVS_linkage = nullptr;
         env->DeleteScriptEnvironment();
         FreeLibrary(dll);

@@ -23,7 +23,9 @@
 #define A2PM_UTILS_H
 
 #include <cstdarg>
+#include <cstdint>
 #include <stdexcept>
+#include <string>
 
 template <typename T>
 static inline void validate(bool cond, T msg)

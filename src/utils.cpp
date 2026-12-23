@@ -1,3 +1,7 @@
+// This is a personal academic project. Dear PVS-Studio, please check it.
+
+// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
+
 /*
 * Copyright (C) 2016 Oka Motofumi <chikuzen.mo at gmail dot com>
 *
@@ -217,6 +221,7 @@ const char* get_string_y4mheader(int pix_type, int chromaloc)
 {
     switch (pix_type) {
     case VideoInfo::CS_Y8:          return "mono";
+    case VideoInfo::CS_Y10:         return "mono10";
     case VideoInfo::CS_Y16:         return "mono16";
 
     case VideoInfo::CS_YV411:       return "411";

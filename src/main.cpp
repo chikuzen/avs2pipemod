@@ -27,13 +27,14 @@
 
 static void usage()
 {
-    fprintf(stderr, "avs2pipemod  ver %s\nbuilt on %s %s\n\n",
+    fprintf(stderr, "avs2pipemod64  ver %s\nbuilt on %s %s\n\n",
             A2PM_VERSION, __DATE__, __TIME__);
     fprintf(stderr,
-"Usage: avs2pipemod [option] input.avs\n"
-"  e.g. avs2pipemod -wav=24bit input.avs > output.wav\n"
-"       avs2pipemod -y4mt=10:11 input.avs | x264 - --demuxer y4m -o tff.mkv\n"
-"       avs2pipemod -rawvideo -trim=1000,0 input.avs > output.yuv\n"
+"Usage: avs2pipemod64 [option] input.avs\n"
+"  e.g. avs2pipemod64 -wav=24bit input.avs > output.wav\n"
+"       avs2pipemod64 -y4mq input.avs > output.y4m\n"
+"       avs2pipemod64 -y4mt=10:11 input.avs | x264 - --demuxer y4m -o tff.mkv\n"
+"       avs2pipemod64 -rawvideo -trim=1000,0 input.avs > output.yuv\n"
 "\n"
 "   -wav[=8bit|16bit|24bit|32bit|float  default unset]\n"
 "        output wav format audio(WAVEFORMATEX) to stdout.\n"
@@ -53,6 +54,10 @@ static void usage()
 "\n"
 "   -y4mp[=sar  default 0:0]\n"
 "        output yuv4mpeg2 format video to stdout as progressive.\n"
+"   -q[=sar], -y4mq[=sar]\n"
+"        output progressive YUV4MPEG2 video, converting to 10 bits if needed.\n"
+"        preserve YUV chroma subsampling. Use -q=4:3 to set the sample\n"
+"        aspect ratio. Deinterlace interlaced footage in the script first.\n"
 "   -y4mt[=sar  default 0:0]\n"
 "        output yuv4mpeg2 format video to stdout as tff interlaced.\n"
 "   -y4mb[=sar  default 0:0]\n"
@@ -79,7 +84,7 @@ static void usage()
 "        set optional arg when using interleaved output of dither hack.\n"
 "\n"
 #endif
-"   -info  - output information about aviscript clip.\n"
+"   -info  - show clip information, including a:channel_mask for audio.\n"
 "\n"
 "   -filters - output external plugin filters/functions list to stdout.\n"
 "\n"
@@ -132,13 +137,14 @@ static void usage()
 
 static void parse_opts(int argc, char **argv, Params& p)
 {
-    char short_opts[] = "a::Bb::c::C::de::ip::t::T:v::w::x::y::";
+    char short_opts[] = "a::Bb::c::C::de::ip::q::t::T:v::w::x::y::";
     struct option long_opts[] = {
         { "rawaudio", optional_argument, nullptr, 'a' },
         { "extwav", optional_argument, nullptr, 'e' },
         { "audio", optional_argument, nullptr, 'e' }, /* for backward compatibility */
         { "wav", optional_argument, nullptr, 'w' },
         { "y4mp", optional_argument, nullptr, 'p' },
+        { "y4mq", optional_argument, nullptr, 'q' },
         { "video", optional_argument, nullptr, 'p' }, /* for backward compatibility */
         { "y4mt", optional_argument, nullptr, 't' },
         { "y4mb", optional_argument, nullptr, 'b' },
@@ -176,15 +182,20 @@ static void parse_opts(int argc, char **argv, Params& p)
             p.format_type = parse == 'e' ? FMT_WAVEFORMATEXTENSIBLE :
                             parse == 'a' ? FMT_RAWAUDIO : FMT_WAVEFORMATEX;
             break;
+        case 'q':
         case 't':
         case 'b':
         case 'p':
             p.action = A2PM_ACT_VIDEO;
             p.format_type = FMT_YUV4MPEG2;
-            p.frame_type = parse;
+            p.force10Bit = parse == 'q';
+            p.frame_type = p.force10Bit ? 'p' : parse;
             if (optarg) {
-                ret = sscanf(optarg, "%d:%d", &p.sarnum, &p.sarden);
-                validate(p.sarnum < 0 || p.sarden < 0,
+                // Short options retain the '=' in -q=4:3.
+                const char* sar = optarg + (*optarg == '=');
+                char extra;
+                ret = sscanf(sar, "%d:%d%c", &p.sarnum, &p.sarden, &extra);
+                validate(ret != 2 || p.sarnum < 0 || p.sarden < 0,
                          std::format("invalid argument \"{}\".\n\n", optarg));
             }
             break;
@@ -224,7 +235,7 @@ static void parse_opts(int argc, char **argv, Params& p)
                 break;
             sscanf(optarg, "%d", &p.yuv_depth);
             if (p.yuv_depth < 8 || p.yuv_depth > 16) {
-                fprintf(stderr, "avs2pipemod[error]:invalid argument \"%s\".\n\n", optarg);
+                fprintf(stderr, "avs2pipemod64[error]:invalid argument \"%s\".\n\n", optarg);
                 fprintf(stderr, "The argument needs to be an integer of 8 to 16.\n\n");
                 throw std::runtime_error(nullptr);
             }
@@ -258,7 +269,7 @@ static void parse_opts(int argc, char **argv, Params& p)
 
 int main(int argc, char** argv)
 {
-    if (argc < 3) {
+    if (argc < 2) {
         usage();
         return -1;
     }
@@ -267,7 +278,7 @@ int main(int argc, char** argv)
     auto cp = GetConsoleOutputCP();
 #else
     #define SetConsoleOutputCP(X)
-#endif;
+#endif
     SetConsoleOutputCP(CP_UTF8);
 
 
@@ -313,7 +324,7 @@ int main(int argc, char** argv)
         }
     } catch (std::runtime_error& e) {
         if (e.what()) {
-            fprintf(stderr, "avs2pipemod[error]: %s", e.what());
+            fprintf(stderr, "avs2pipemod64[error]: %s", e.what());
         }
         SetConsoleOutputCP(cp);
         exit(-1);
